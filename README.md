@@ -26,8 +26,11 @@
 ### 1. 隐私隔离（系统级截图排除与全屏桌面补底）
 
 - **作用域**：仅需勾选 **系统框架（`system`）** 并在保存或升级后重启设备，目标应用本身无需加入作用域。
-- **实现机制**：在 `system_server` 中为受保护应用的窗口、Activity 容器、Task 以及所属 `dim` / `blur` 图层打上保护标记，并在标准系统截图入口将其从画面中排除；**不会**全局禁用系统截图，也**不会**篡改应用原本的 `FLAG_SECURE` 状态。
-- **全屏桌面补底**：当受保护应用在主显示屏处于不透明全屏状态时，自动在下方使用内存中最近采样的桌面（HOME Activity）与壁纸画面进行补底，避免截图中暴露应用内容。
+- **实现机制（SurfaceFlinger 合成层排除目标窗口）**：
+  - **图层跳过截图标记**：在 `system_server` 创建与更新窗口 Surface 时，通过隐藏接口 `SurfaceControl.Transaction.setSkipScreenshot(surface, true)` 为受保护应用的 Task / 窗口 `SurfaceControl` 打上跳过截图标记。
+  - **截图请求原生排除列表**：拦截系统 `captureDisplay` / `captureDisplayInternal` / `captureLayers` 调用，将受保护应用窗口、`ActivityRecord`、`Task`、动画 Leash、`SurfaceFreezer` 快照以及所属 `Dimmer`（`mDimSurface`）阴影图层的原生 `mNativeObject` 指针动态追加到 `CaptureArgs.getNativeExcludeLayers()`（Android 12 为 `mNativeExcludeLayers`）中。
+  - **合成效果**：SurfaceFlinger 在渲染生成截图 `HardwareBuffer` 时直接跳过并移除上述目标窗口图层（而非先截屏再涂抹），因此**不会**全局禁用系统截图，也**不会**修改应用自身的 `FLAG_SECURE`。
+- **全屏桌面 GPU 缓冲补底**：当受保护应用在主显示屏处于不透明全屏状态时，在主屏最底层（Z-order `Integer.MIN_VALUE`）挂载一个承载最近采样桌面（壁纸 + HOME Activity）GPU `HardwareBuffer` 的真实 `SurfaceControl` 图层（平时被全屏窗口完全遮挡或隐藏）；当截图合成将上方的受保护窗口图层排除后，SurfaceFlinger 会自然把底层这块桌面缓冲合成进最终截图。
   - 采样方式：重启或屏幕方向/尺寸变化后，返回系统桌面停留约 5 秒即可完成采样。
   - 隐私安全：桌面画面仅缓存在内存中（按用户、旋转方向、尺寸与显示根图层区分），绝不写入磁盘。
 - **多任务预览保留**：常规多任务卡片预览通过限定线程、目标图层与 `children-only` 的方式独立放行，不影响正常切换任务。
@@ -95,7 +98,7 @@
 
 | 功能开关 | 所需 LSPosed 作用域 | 生效方式 | 适用说明与边界 |
 | --- | --- | --- | --- |
-| **隐私隔离** | `系统框架` | 保存后等待同步（首次/升级需重启设备） | 排除目标画面，全屏用内存桌面补底 |
+| **隐私隔离** | `系统框架` | 保存后等待同步（首次/升级需重启设备） | `setSkipScreenshot` + `excludeLayers` 在合成层排除目标窗口，底层桌面 `HardwareBuffer` 补底 |
 | **安全隔离** | 目标应用 | 重建目标应用录屏/截图会话 | 拦截目标发起的截屏/录屏为纯黑或纯白 |
 | **取消安全标志位** | 目标应用 | 保存后完整重启目标应用 | 移除 Window 与 SurfaceView 的安全标志；与超级截屏互斥 |
 | **超级截屏** | `系统框架` | 保存后重启设备 | 音量升升降降截取真实前台 Activity 子图并静默写入剪贴板 |
