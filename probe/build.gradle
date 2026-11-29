@@ -1,0 +1,27 @@
+plugins {
+    id "com.android.application"
+}
+dependencies {
+    implementation files("libs/localbroadcastmanager-1.1.0.aar")
+}
+android {
+    namespace = "com.whoiswei.bushinailong.probe"
+    compileSdk {
+        version = release(37) { it.minorApiLevel = 0 }
+    }
+    defaultConfig {
+        applicationId = "com.whoiswei.bushinailong.probe"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0"
+        testInstrumentationRunner = "com.whoiswei.bushinailong.probe.ProbeInstrumentation"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint {
+        abortOnError = true
+    }
+}
