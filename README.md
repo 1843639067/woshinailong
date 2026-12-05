@@ -88,12 +88,16 @@
 
 ### 6. 前台与焦点伪装
 
-- **作用域**：勾选**目标应用**，保存后完整重启目标应用生效。
-- **实现机制（`FocusIsolation` / `FocusCallPolicy` / `FocusDispatchScope` / `BehaviorIsolation`）**：
-  - **运行期类继承链扫描与反内联**：Hook `Activity.attach`、`View` 全部构造方法、`View.dispatchAttachedToWindow`、`Window.setCallback` 与 `ViewTreeObserver.addOnWindowFocusChangeListener`，沿继承链动态区分框架父类（`View.class.getClassLoader()`）与应用子类，并对 `ViewRootImpl.dispatchFocusEvent`、`ViewGroup.dispatchWindowFocusChanged`、`DecorView.onWindowFocusChanged`、`Activity.performTopResumedActivityChanged` 及应用覆写回调执行反内联。
-  - **`hasWindowFocus()` 调用栈归因分流（`FocusCallPolicy`）**：Hook `Activity.hasWindowFocus()` 与 `View.hasWindowFocus()`，通过 `Thread.currentThread().getStackTrace()` 跳过反射、`LSPHooker_`、`libxposed` `Chain.proceed` 与模块自身栈帧识别直接调用方；应用代码调用返回 `true`，而框架或输入法（如 `InputMethodManager`）调用则直接读取真实的 `View.mAttachInfo.mHasWindowFocus`，避免输入法焦点错乱或循环抢占。
-  - **失焦与 `top-resumed` 回调的双向作用域隔离（`FocusDispatchScope`）**：对应用侧与框架侧的 `onWindowFocusChanged(boolean)`、`dispatchWindowFocusChanged(boolean)` 与 `onTopResumedActivityChanged(boolean)` 同时布点；真实失焦（`false`）进入应用覆写方法时，将真实值记录到 `ThreadLocal<FocusDispatchScope>` 并向应用传入 `true`，当应用内部调用 `super.onWindowFocusChanged(...)` 时，框架父类 Hook 从 `FocusDispatchScope` 恢复真实 `false`，确保 `ViewRootImpl`、`ActivityThread`、`AttachInfo` 及 `TextView`/`Editor` 内部状态与输入法、分屏、小窗切换保持真实。
-  - **进程前台重要性查询伪装**：Hook `ActivityManager.getMyMemoryState` 与 `getRunningAppProcesses`，仅针对当前进程 `Process.myPid()` 将 `RunningAppProcessInfo.importance` 改写为 `IMPORTANCE_FOREGROUND` 并清空原因字段；`onPause` / `onStop` 生命周期保持真实，不阻止系统冻结或回收后台进程。
+- **作用域**：勾选**目标应用**，保存后完整重启目标应用生效（全部在目标应用进程内实现，不修改 `system_server` 真实焦点）。
+- **实现机制（`FocusIsolation` / `FocusCallPolicy` / `FocusDispatchScope` / `ForegroundStatePolicy` / `BehaviorIsolation`）**：
+  - **运行期类层次、接口默认方法与动态代理容错**：Hook `Activity.attach`、`View` 构造方法、`View.dispatchAttachedToWindow`、`Window.setCallback` 与 `ViewTreeObserver.addOnWindowFocusChangeListener`，遍历父类与全部接口（覆盖 Java/Kotlin 接口 `default` 实现），自动跳过桥接/合成方法与 `$ProxyN` 动态代理类（改由代理 `InvocationHandler.invoke` 层拦截 `Window.Callback` 焦点转发），并容忍动态插件 `ClassLoader` 异常与单类反内联拒绝，不再因单个动态类触发全局熔断；同时对 `ViewRootImpl.dispatchFocusEvent` / `handleWindowFocusChanged` / `windowFocusChanged`、`View`/`ViewGroup`/`DecorView` 的焦点与可见性分发、`ViewTreeObserver.dispatchOnWindowFocusChange`、`ActivityThread.reportTopResumedActivityChanged` 及 `Activity.dispatchMultiWindowModeChanged` / `dispatchPictureInPictureModeChanged` 执行 ART 反内联。
+  - **调用栈归因分流与 `WebView` 边界（`FocusCallPolicy`）**：参数化调用栈归因（跳过反射、`java.lang.invoke.`、字符串拼接桥接、`LSPHooker_` 与 `libxposed` 栈帧），区分应用调用与框架/输入法调用。将 `android.webkit.WebView` 视为应用可见的焦点与窗口可见性边界：向 `WebView.onWindowFocusChanged(true)` 与 `onWindowVisibilityChanged(VISIBLE)` 放行正向状态以防止网页触发 `window.blur` 或 `visibilitychange`，同时由框架父类 `View` 钩子恢复真实状态；`hasWindowFocus()` 与 `getWindowVisibility()` 对应用与 `WebView`/Chromium 调用方返回正向值，而对 `InputMethodManager` 等框架调用方始终返回真实的 `AttachInfo` 状态。
+  - **双向作用域隔离与回调分发保护（`FocusDispatchScope`）**：对应用侧与框架侧的 `onWindowFocusChanged`、`dispatchWindowFocusChanged`、`onTopResumedActivityChanged`、`onMultiWindowModeChanged`、`onPictureInPictureModeChanged`、`onWindowVisibilityChanged` 与 `onVisibilityAggregated` 实行按事件类型隔离的 `ThreadLocal` 作用域。支持跨 `Window.Callback` 包装器（如 `WindowCallbackWrapper`、动态代理）及自定义 `ViewGroup` 直接分发链路将真实值准确还原给框架父类，确保 `ViewRootImpl`、`Activity`、`Dialog`、`SurfaceView`、`TextureView` 与 `TextView`/`Editor` 内部状态保持真实；同时直接接管 `ViewTreeObserver.dispatchOnWindowFocusChange`，保证 Lambda、代理等监听器仅对应用侧报告有焦点，对框架监听器保持真实。
+  - **小窗、多窗、画中画、遮挡与窗口状态伪装（严格按调用方分流）**：
+    - 多窗与画中画：对应用侧调用方将 `Activity.isInMultiWindowMode()`、`isInPictureInPictureMode()` 伪装为 `false`，并将 `WindowConfiguration.getWindowingMode()`、`inMultiWindowMode(int)`、`isFloating(int)`、`tasksAreFloating()`、`isAlwaysOnTop()` 伪装为全屏非浮动状态，同时清洗 `WindowConfiguration.toString()` 与 `Configuration.toString()` 中的多窗/小窗模式标记；对框架调用方始终返回真实配置，不篡改窗口尺寸与布局。
+    - `WindowId`、`TrustedPresentationListener` 与输入遮挡：对应用侧调用方将 `WindowId.isFocused()` 伪装为 `true`，拦截非框架 `WindowId$FocusObserver` 的失焦消息；在 Android 15+ 上清空 `WindowManagerGlobal$TrustedPresentationListener.onTrustedPresentationChanged` 的脱离可信列表；对应用侧调用方清除 `MotionEvent.getFlags()` 中的窗口遮挡位（`FLAG_WINDOW_IS_OBSCURED` / `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`）。
+    - 可见性与恢复态查询：在宿主 Activity 未结束、视图已挂载且自身至 `DecorView` 的可见链路均为 `VISIBLE` 时，对应用侧调用方将 `View.getWindowVisibility()` 伪装为 `VISIBLE`、`Activity.isResumed()` 伪装为 `true`；`onPause` / `onStop` 生命周期本身保持真实，避免破坏 `FragmentManager`、`onActivityResult` 与系统权限弹窗流程。
+  - **进程与任务前台状态伪装（`BehaviorIsolation`）**：Hook `ActivityManager.getMyMemoryState` 与 `getRunningAppProcesses`，覆盖同 UID 进程，将 `importance` 设为 `IMPORTANCE_FOREGROUND` 并按版本兼容方式同步修正 `isFocused=true`、`processState=PROCESS_STATE_TOP`、`lastTrimLevel=0`、`lru=0` 与原因字段；对应用侧调用方 Hook `ActivityManager.getRunningTasks` 与 `ActivityManager$AppTask.getTaskInfo`，清洗本应用 `TaskInfo` 的焦点、可见性与 `WindowConfiguration` 窗口模式。
 
 ### 7. 现代 LSPosed 管理、双通道同步与诊断
 
@@ -116,7 +120,7 @@
 | **超级截屏** | `系统框架` | 保存后重启设备 | 音量升升降降触发，`mCurrentFocus` 核验后 `captureLayers` 取图并静默写入剪贴板 |
 | **屏蔽截图检测** | 目标应用（+ `系统框架` 防浮层抢焦点） | 重启目标应用（系统侧需重启设备） | 拦截系统回调、动态/清单/本地广播与 `MediaStore` 查询，系统侧防截屏浮层抢焦点 |
 | **旧版图库监听兼容** | 目标应用 | 需先开启“屏蔽截图检测” | 在投递期过滤媒体库 `ContentObserver` 变更，可能影响相册自动刷新 |
-| **前台与焦点伪装** | 目标应用 | 保存后完整重启目标应用 | 调用栈分流 `hasWindowFocus()` 与 `FocusDispatchScope` 隔离回调，保持真实输入法与窗口切换 |
+| **前台与焦点伪装** | 目标应用 | 保存后完整重启目标应用 | 调用栈分流焦点/可见性/多窗/遮挡查询、`FocusDispatchScope` 隔离回调、覆盖 `WebView`/`WindowId`/`TrustedPresentationListener` 与进程任务状态，保持输入法、布局与生命周期真实 |
 
 ---
 

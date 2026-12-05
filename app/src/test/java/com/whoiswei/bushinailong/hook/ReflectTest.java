@@ -70,5 +70,26 @@ public final class ReflectTest {
     @Test public void resolvesExactInheritedMethodsAndMissingClasses() {
         assertEquals(Parent.class, Reflect.exactMethod(Target.class, "inherited").getDeclaringClass());
         assertNull(Reflect.findClassIfExists("no.such.Class", getClass().getClassLoader()));
+        assertNull(Reflect.findClassIfExists(null, getClass().getClassLoader()));
+        assertNull(Reflect.findClassIfExists("", getClass().getClassLoader()));
+    }
+    @Test public void findClassIfExistsSurvivesBrokenCustomClassLoaderRuntimeExceptions() {
+        ClassLoader broken = new ClassLoader(null) {
+            @Override protected Class<?> loadClass(String name, boolean resolve) {
+                throw new SecurityException("plugin loader failure");
+            }
+        };
+        assertNull(Reflect.findClassIfExists("com.plugin.DynamicView", broken));
+    }
+    @Test public void optionalFieldHelpersReadWriteAndIgnoreMissingFields() {
+        Target target = new Target("before");
+        assertNotNull(Reflect.findFieldIfExists(Target.class, "hidden"));
+        assertEquals(42L, Reflect.getFieldIfExists(target, "hidden"));
+        assertTrue(Reflect.setFieldIfExists(target, "label", "after"));
+        assertEquals("after", Reflect.getFieldIfExists(target, "label"));
+        assertNull(Reflect.findFieldIfExists(Target.class, "doesNotExist"));
+        assertNull(Reflect.getFieldIfExists(target, "doesNotExist"));
+        assertFalse(Reflect.setFieldIfExists(target, "doesNotExist", 123));
+        assertFalse(Reflect.setFieldIfExists(null, "label", "x"));
     }
 }

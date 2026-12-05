@@ -10,6 +10,7 @@ final class Reflect {
     private record FieldKey(Class<?> owner, String name) {}
     private static final Map<Key, Executable> MEMBERS = new ConcurrentHashMap<>();
     private static final Map<FieldKey, Field> FIELDS = new ConcurrentHashMap<>();
+    private static final Map<FieldKey, Optional<Field>> OPTIONAL_FIELDS = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Class<?>> BOXES = Map.of(boolean.class, Boolean.class,
             byte.class, Byte.class, char.class, Character.class, short.class, Short.class,
             int.class, Integer.class, long.class, Long.class, float.class, Float.class, double.class, Double.class);
@@ -20,8 +21,39 @@ final class Reflect {
         catch (ClassNotFoundException e) { throw new IllegalArgumentException(name, e); }
     }
     static Class<?> findClassIfExists(String name, ClassLoader loader) {
+        if (name == null || name.isEmpty()) return null;
         try { return Class.forName(name, false, loader); }
-        catch (ClassNotFoundException | LinkageError e) { return null; }
+        catch (ClassNotFoundException | LinkageError | RuntimeException e) { return null; }
+    }
+    static Field findFieldIfExists(Class<?> owner, String name) {
+        if (owner == null || name == null || name.isEmpty()) return null;
+        return OPTIONAL_FIELDS.computeIfAbsent(new FieldKey(owner, name), key -> {
+            for (Class<?> current = key.owner(); current != null; current = current.getSuperclass()) {
+                try {
+                    Field found = current.getDeclaredField(name);
+                    found.setAccessible(true);
+                    return Optional.of(found);
+                } catch (NoSuchFieldException ignored) {
+                } catch (LinkageError | RuntimeException ignored) {
+                    return Optional.empty();
+                }
+            }
+            return Optional.empty();
+        }).orElse(null);
+    }
+    static Object getFieldIfExists(Object target, String name) {
+        if (target == null) return null;
+        Field found = findFieldIfExists(target.getClass(), name);
+        if (found == null) return null;
+        try { return found.get(target); }
+        catch (IllegalAccessException | RuntimeException e) { return null; }
+    }
+    static boolean setFieldIfExists(Object target, String name, Object value) {
+        if (target == null) return false;
+        Field found = findFieldIfExists(target.getClass(), name);
+        if (found == null) return false;
+        try { found.set(target, value); return true; }
+        catch (IllegalAccessException | RuntimeException e) { return false; }
     }
     static Object getObjectField(Object object, String name) {
         try { return field(object, name).get(object); }

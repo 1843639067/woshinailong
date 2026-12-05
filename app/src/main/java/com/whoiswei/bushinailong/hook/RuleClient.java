@@ -47,6 +47,7 @@ final class RuleClient {
     RuleClient(String pkg) { this(null, pkg, false); }
 
     Context context() { return context; }
+    String packageName() { return pkg; }
 
     void attachContext(Context value) {
         // Application.attach supplies the framework ContextImpl, before app overrides can run.

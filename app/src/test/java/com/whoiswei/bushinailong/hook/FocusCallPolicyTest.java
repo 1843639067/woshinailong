@@ -112,4 +112,76 @@ public class FocusCallPolicyTest {
                 frame("n", "pollFocus")
         }, (owner, method) -> "n".equals(owner) && "proceed".equals(method)));
     }
+
+    @Test public void webViewIsAppVisibleForFocusAndVisibilityButNotWindowConfig() {
+        StackTraceElement[] focusStack = new StackTraceElement[] {
+                frame("android.view.View", "hasWindowFocus"),
+                frame("android.webkit.WebView", "onWindowFocusChanged")
+        };
+        assertTrue(FocusCallPolicy.applicationQuery(focusStack));
+        assertTrue(FocusCallPolicy.applicationQuery(focusStack, "hasWindowFocus", true));
+        assertTrue(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.view.View", "getWindowVisibility"),
+                frame("android.webkit.WebView", "onWindowVisibilityChanged")
+        }, "getWindowVisibility", true));
+        assertFalse(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.app.WindowConfiguration", "getWindowingMode"),
+                frame("android.webkit.WebView", "measure")
+        }, "getWindowingMode", false));
+        assertTrue(FocusCallPolicy.isAppFocusBoundary("android.webkit.WebView"));
+        assertFalse(FocusCallPolicy.isAppFocusBoundary("android.view.View"));
+        assertFalse(FocusCallPolicy.isAppFocusBoundary("android.view.inputmethod.InputMethodManager"));
+    }
+
+    @Test public void chromiumWebViewCallersAreAppVisibleWhileImeStaysReal() {
+        assertTrue(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.view.View", "hasWindowFocus"),
+                frame("org.chromium.android_webview.AwContents", "hasWindowFocus")
+        }, "hasWindowFocus", true));
+        assertTrue(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.view.View", "getWindowVisibility"),
+                frame("com.android.webview.chromium.WebViewChromium", "onWindowVisibilityChanged")
+        }, "getWindowVisibility", true));
+        assertFalse(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.view.View", "getWindowVisibility"),
+                frame("android.view.inputmethod.InputMethodManager", "startInputInner")
+        }, "getWindowVisibility", true));
+    }
+
+    @Test public void parameterizedMethodNameAndInvokeFramesAreTransparent() {
+        assertEquals("com.ad.sdk.Checker", FocusCallPolicy.caller(new StackTraceElement[] {
+                frame("java.lang.Thread", "getStackTrace"),
+                frame("com.whoiswei.bushinailong.hook.FocusIsolation", "applicationCaller"),
+                frame("LSPHooker_9", "getWindowingMode"),
+                frame("android.app.WindowConfiguration", "getWindowingMode"),
+                frame("java.lang.invoke.MethodHandle", "invokeWithArguments"),
+                frame("java.lang.invoke.LambdaForm$MH", "invoke"),
+                frame("com.ad.sdk.Checker", "isFreeform")
+        }, "getWindowingMode", (owner, method) -> false));
+        assertFalse(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.app.WindowConfiguration", "getWindowingMode"),
+                frame("com.android.internal.policy.DecorView", "updateColorViews")
+        }, "getWindowingMode", false));
+    }
+
+    @Test public void toStringSkipsStringFormatBridgesForAppAndPreservesFramework() {
+        assertTrue(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.app.WindowConfiguration", "toString"),
+                frame("java.lang.String", "valueOf"),
+                frame("java.lang.StringBuilder", "append"),
+                frame("android.content.res.Configuration", "toString"),
+                frame("java.lang.String", "valueOf"),
+                frame("java.lang.StringBuilder", "append"),
+                frame("com.ad.sdk.Detector", "checkConfig")
+        }, "toString", false));
+        assertFalse(FocusCallPolicy.applicationQuery(new StackTraceElement[] {
+                frame("android.app.WindowConfiguration", "toString"),
+                frame("java.lang.String", "valueOf"),
+                frame("java.lang.StringBuilder", "append"),
+                frame("android.content.res.Configuration", "toString"),
+                frame("java.lang.String", "valueOf"),
+                frame("java.lang.StringBuilder", "append"),
+                frame("android.app.ActivityThread", "handleConfigurationChanged")
+        }, "toString", false));
+    }
 }
