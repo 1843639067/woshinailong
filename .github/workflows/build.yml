@@ -21,7 +21,8 @@ jobs:
       - name: Set up Android SDK 37
         uses: android-actions/setup-android@v3
         with:
-          api-level: '37'
+          packages: 'platforms;android-37'
+          accept-android-sdk-licenses: 'true'
 
       - name: Build debug APK
         run: |
